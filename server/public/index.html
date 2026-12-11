@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Wi-Fi Motion Monitor</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body { font-family: -apple-system, Helvetica, Arial, sans-serif; background:#0f1419; color:#e6e6e6; margin:0; padding:24px; }
+  h1 { margin:0 0 4px; font-size:22px; } h2 { font-size:16px; margin:0 0 10px; color:#c9d1d9; }
+  .sub { color:#8a949e; font-size:14px; }
+  .top { display:flex; justify-content:space-between; align-items:center; margin-bottom:18px; gap:12px; flex-wrap:wrap; }
+  #room { border-radius:14px; padding:22px; text-align:center; font-size:40px; font-weight:700; margin-bottom:12px; }
+  #warn { display:none; background:#5a3d1d; color:#ffcf7a; padding:10px 14px; border-radius:8px; margin-bottom:12px; }
+  .still { background:#1d3b2a; color:#5fe39a; } .motion { background:#5a1d1d; color:#ff7a7a; }
+  .calibrating { background:#3b3520; color:#f5d76e; } .offline { background:#2a2f36; color:#8a949e; }
+  .layout { display:grid; grid-template-columns: minmax(320px, 1fr) minmax(320px, 1.3fr); gap:16px; }
+  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+  .card { background:#1a2028; border-radius:12px; padding:16px; margin-bottom:16px; }
+  .row { display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; gap:8px; }
+  .badge { padding:3px 10px; border-radius:20px; font-size:12px; font-weight:600; white-space:nowrap; }
+  .stats { color:#8a949e; font-size:12px; margin-bottom:6px; }
+  canvas { width:100%; height:90px; background:#11161c; border-radius:8px; }
+  svg { width:100%; background:#11161c; border-radius:10px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  td, th { text-align:left; padding:5px 4px; border-bottom:1px solid #262d36; }
+  th { color:#8a949e; font-weight:500; }
+  button { background:#2f6feb; color:white; border:0; border-radius:8px; padding:10px 16px; font-size:14px; cursor:pointer; }
+  button:hover { background:#4a83f0; }
+</style>
+</head>
+<body>
+  <div class="top">
+    <div><h1>Wi-Fi Motion Monitor</h1>
+      <div class="sub">3 ESP boards, each sending and receiving. Every line on the map is a Wi-Fi beam. <a href="/logout" style="color:#8a949e">Log out</a></div></div>
+    <button onclick="recal()">Recalibrate (keep the room still)</button>
+  </div>
+  <div id="room" class="offline">Connecting...</div>
+  <div id="warn"></div>
+
+  <div class="layout">
+    <div>
+      <div class="card"><h2>Room map</h2><svg id="map" viewBox="0 0 400 320"></svg>
+        <div class="stats">Red beam = something is moving across it. Add positions in nodes.json to match your room.</div></div>
+      <div class="card"><h2>Boards</h2><table id="nodes"></table></div>
+    </div>
+    <div><div class="card"><h2>Beams</h2><div id="paths"></div></div></div>
+  </div>
+
+<script>
+const LABEL = { still:"Still", motion:"MOTION", calibrating:"Calibrating", offline:"Offline" };
+const COLOR = { still:"#5fe39a", motion:"#ff5c5c", calibrating:"#f5d76e", offline:"#4a525c" };
+const pathEls = {};
+
+function positions(nodes) {
+  // Use nodes.json positions if all boards have them, else place boards on a circle
+  const boards = nodes;
+  const pos = {};
+  if (boards.every(n => n.x != null && n.y != null)) {
+    const xs = boards.map(n => n.x), ys = boards.map(n => n.y);
+    const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+    const sx = 300 / Math.max(maxX - minX, 0.1), sy = 220 / Math.max(maxY - minY, 0.1), s = Math.min(sx, sy);
+    boards.forEach(n => pos[n.mac] = [50 + (n.x - minX) * s, 50 + (n.y - minY) * s]);
+    return pos;
+  }
+  const peers = boards.filter(n => n.mac !== "router");
+  peers.forEach((n, i) => {
+    const a = -Math.PI / 2 + i * 2 * Math.PI / peers.length;
+    pos[n.mac] = [200 + 130 * Math.cos(a), 170 + 120 * Math.sin(a)];
+  });
+  if (boards.some(n => n.mac === "router")) pos["router"] = [200, 175];
+  return pos;
+}
+
+function drawMap(s) {
+  const pos = positions(s.nodes);
+  let svg = "";
+  for (const p of s.paths) {
+    const A = pos[p.a], B = pos[p.b];
+    if (!A || !B) continue;
+    const w = p.status === "motion" ? 6 : 3, dash = p.kind === "router" ? 'stroke-dasharray="6 5"' : "";
+    svg += `<line x1="${A[0]}" y1="${A[1]}" x2="${B[0]}" y2="${B[1]}" stroke="${COLOR[p.status]}" stroke-width="${w}" ${dash} opacity="0.9"/>`;
+  }
+  for (const n of s.nodes) {
+    const P = pos[n.mac]; if (!P) continue;
+    const fill = n.mac === "router" ? "#8957e5" : (n.online ? "#2f6feb" : "#4a525c");
+    svg += `<circle cx="${P[0]}" cy="${P[1]}" r="13" fill="${fill}" stroke="#e6e6e6" stroke-width="2"/>
+            <text x="${P[0]}" y="${P[1] + 30}" fill="#c9d1d9" font-size="12" text-anchor="middle">${esc(n.label)}</text>`;
+  }
+  document.getElementById("map").innerHTML = svg;
+}
+
+function drawNodes(s) {
+  let h = "<tr><th>Board</th><th>Chip</th><th>Channel</th><th>Up for</th><th>Free memory</th></tr>";
+  for (const n of s.nodes.filter(n => n.mac !== "router")) {
+    const up = n.uptime > 3600 ? `${(n.uptime / 3600).toFixed(1)} h` : `${Math.round(n.uptime / 60)} min`;
+    h += `<tr><td>${n.online ? "🟢" : "⚪"} ${esc(n.label)}</td><td>${esc(n.chip)}</td>
+          <td>${n.channel}</td><td>${up}</td><td>${Math.round(n.heap / 1024)} KB</td></tr>`;
+  }
+  document.getElementById("nodes").innerHTML = h;
+}
+
+function pathCard(p) {
+  if (pathEls[p.key]) return pathEls[p.key];
+  const el = document.createElement("div");
+  el.style.marginBottom = "14px";
+  el.innerHTML = `<div class="row"><b class="t"></b><span class="badge"></span></div>
+                  <div class="stats"></div><canvas width="800" height="90"></canvas>`;
+  document.getElementById("paths").appendChild(el);
+  return pathEls[p.key] = { t: el.querySelector(".t"), badge: el.querySelector(".badge"),
+                            stats: el.querySelector(".stats"), canvas: el.querySelector("canvas") };
+}
+
+function drawGraph(c, hist, status) {
+  const ctx = c.getContext("2d"), W = c.width, H = c.height;
+  ctx.clearRect(0, 0, W, H);
+  const max = Math.max(2, ...hist) * 1.1;
+  const y1 = H - 1 / max * H;                       // threshold line (value 1.0)
+  ctx.strokeStyle = "#f5d76e"; ctx.setLineDash([6, 6]); ctx.beginPath();
+  ctx.moveTo(0, y1); ctx.lineTo(W, y1); ctx.stroke(); ctx.setLineDash([]);
+  if (!hist.length) return;
+  ctx.strokeStyle = COLOR[status]; ctx.lineWidth = 2; ctx.beginPath();
+  hist.forEach((v, i) => { const x = i / 299 * W, y = H - v / max * H; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+  ctx.stroke();
+}
+
+function render(s) {
+  {
+    const room = document.getElementById("room");
+    room.className = s.room;
+    room.textContent = { motion:"MOTION DETECTED", still:"Room is still", calibrating:"Calibrating... keep still",
+                         offline:"No boards online" }[s.room];
+    const warn = document.getElementById("warn");
+    warn.style.display = s.warning ? "block" : "none"; warn.textContent = s.warning || "";
+    drawMap(s); drawNodes(s);
+    for (const p of s.paths) {
+      const c = pathCard(p);
+      c.t.textContent = p.label + (p.kind === "router" ? " (router)" : "");
+      c.badge.className = "badge " + p.status;
+      c.badge.textContent = LABEL[p.status] + (p.cal_left != null ? ` ${p.cal_left}s` : "");
+      c.stats.textContent = `RSSI ${p.rssi.join(" / ")} dBm · ${p.rate} packets/s · level ${p.value} (motion above 1.0)`;
+      drawGraph(c.canvas, p.history, p.status);
+    }
+  }
+}
+function esc(t) {
+  return String(t ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+}
+
+// Live connection to the server; reconnects on its own
+let ws, retry = 1000;
+function connect() {
+  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws/view");
+  ws.onopen = () => { retry = 1000; };
+  ws.onmessage = e => render(JSON.parse(e.data));
+  ws.onclose = () => {
+    document.getElementById("room").className = "offline";
+    document.getElementById("room").textContent = "Reconnecting to server...";
+    // 401 on reconnect means the login expired
+    fetch("/", { redirect: "manual" }).then(r => { if (r.type === "opaqueredirect") location.href = "/login"; });
+    setTimeout(connect, retry);
+    retry = Math.min(retry * 2, 15000);
+  };
+}
+function recal() { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: "recal" })); }
+connect();
+</script>
+</body>
+</html>

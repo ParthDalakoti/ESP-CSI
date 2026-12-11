@@ -10,6 +10,22 @@ menu "CSI Mesh Node"
         string "Router Wi-Fi password"
         default ""
 
+    config MESH_SERVER_URL
+        string "Server WebSocket URL"
+        default ""
+        help
+            Where each board sends its motion levels, e.g.
+            wss://your-app.onrender.com/ws/device . Leave empty to disable.
+            Needs the router (MESH_WIFI_SSID) to be set.
+
+    config MESH_DEVICE_KEY
+        string "Device key (must match DEVICE_KEY on the server)"
+        default ""
+
+    config MESH_SERIAL_CSI
+        bool "Also print CSI lines on USB (for the local Python dashboard)"
+        default y
+
     config MESH_FALLBACK_CHANNEL
         int "Wi-Fi channel when no router is used"
         range 1 13

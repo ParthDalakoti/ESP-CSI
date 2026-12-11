@@ -135,8 +135,9 @@ class Path:
         if not ratios:
             self.status = "calibrating"
             return
-        # Average both directions: noise in one direction alone won't trigger
-        self.value = sum(ratios) / len(ratios)
+        # Both directions cross the same air, so real movement raises both.
+        # The lower one stops noise in a single direction from triggering.
+        self.value = min(ratios)
         if self.value > 1.0:
             self.last_motion = now
         self.status = "motion" if now - self.last_motion < HOLD_SECONDS else "still"

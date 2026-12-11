@@ -21,6 +21,8 @@ Built on Espressif's [esp-csi](https://github.com/espressif/esp-csi) examples
 |---|---|
 | `csi_mesh_node/` | ESP-IDF firmware. The same firmware runs on every board. |
 | `csi_motion_monitor/` | Python app that reads all boards over USB and serves a live dashboard on http://localhost:8000 |
+| `server/` | Node.js server for Render. Boards send their motion levels to it over Wi-Fi (no computer needed); the website shows them live behind a password. |
+| `render.yaml` | Render Blueprint for `server/` |
 
 ## 1. Flash the firmware (ESP-IDF v5.5)
 ```bash
@@ -46,6 +48,27 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python motion_monitor.py
 ```
 Open http://localhost:8000 and keep the room still for 10 seconds while it calibrates.
+
+## 3. Run without a computer (Render)
+Each board works out its own motion levels and sends them to the server about 5 times per second
+over `wss://`. The boards only need USB power.
+
+1. On Render: **New → Blueprint**, pick this repository. It reads `render.yaml`.
+   Enter a website password for `VIEW_PASSWORD` when asked.
+2. After it deploys, copy `DEVICE_KEY` from the service's **Environment** page.
+3. In `csi_mesh_node/sdkconfig.wifi` set:
+   ```
+   CONFIG_MESH_SERVER_URL="wss://<your-service>.onrender.com/ws/device"
+   CONFIG_MESH_DEVICE_KEY="<DEVICE_KEY from Render>"
+   ```
+4. Rebuild and flash the boards (step 1). Open `https://<your-service>.onrender.com` and log in.
+
+Server endpoints: `/ws/device` (boards, `Authorization: Bearer DEVICE_KEY`), `/ws/view` (dashboard,
+login cookie), `/login`, `/healthz`. Optional `NODES_JSON` env var names the boards and places them on the map:
+`{"a4:f0:0f:74:c9:30": {"name": "Door wall", "x": 0, "y": 2}, "router": {"name": "Router", "x": 2, "y": 0}}`
+
+Run it locally: `cd server && npm install && DEVICE_KEY=... VIEW_PASSWORD=... node server.js`
+(then use `ws://<computer-ip>:10000/ws/device` as the board URL).
 
 ## Serial output format
 ```

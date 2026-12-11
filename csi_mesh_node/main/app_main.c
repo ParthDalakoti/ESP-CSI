@@ -31,6 +31,8 @@
 #include "ping/ping_sock.h"
 #include "lwip/ip4_addr.h"
 #include "esp_csi_gain_ctrl.h"
+#include "motion.h"
+#include "uplink.h"
 
 #define MESH_MAGIC          0x4D495343u   /* "CSIM" */
 #define ESPNOW_BODY_OFFSET  15            /* same offset csi_recv uses for the ESP-NOW payload */
@@ -108,8 +110,27 @@ static void csi_rx_cb(void *ctx, wifi_csi_info_t *info)
         esp_csi_gain_ctrl_record_rx_gain(agc, fft);
         s_gain_samples++;
     }
-    if (esp_csi_gain_ctrl_get_gain_compensation(&comp, agc, fft) != ESP_OK || !isfinite(comp)) {
+    if (esp_csi_gain_ctrl_get_gain_compensation(&comp, agc, fft) != ESP_OK || !isfinite(comp) || comp <= 0) {
         comp = 1.0f;
+    } else {
+        /* The library compares against one baseline shared by all sources. A weak source
+         * (the router) next to strong ones (nearby boards) would get scaled down to ~0 and
+         * lose all detail when rounded. Keep only the *change* in gain for each source. */
+        static struct { uint8_t mac[6]; float ref; } s_ref[8];
+        static int s_ref_n;
+        float ref = 0;
+        int i;
+        for (i = 0; i < s_ref_n; i++) {
+            if (memcmp(s_ref[i].mac, info->mac, 6) == 0) {
+                ref = s_ref[i].ref;
+                break;
+            }
+        }
+        if (i == s_ref_n && s_ref_n < 8) {
+            memcpy(s_ref[s_ref_n].mac, info->mac, 6);
+            s_ref[s_ref_n++].ref = ref = comp;
+        }
+        comp = ref > 0 ? comp / ref : 1.0f;
     }
 #endif
 
@@ -148,7 +169,7 @@ static void csi_init(void)
 
 /* --------------------------------------------------------------- output */
 
-static void print_task(void *arg)
+static void process_task(void *arg)
 {
     static const char hex[] = "0123456789abcdef";
     static char line[64 + LLTF_SUBCARRIERS * 4 + 2];
@@ -158,6 +179,8 @@ static void print_task(void *arg)
         if (xQueueReceive(s_queue, &r, portMAX_DELAY) != pdTRUE) {
             continue;
         }
+        motion_add(r.mac, r.kind, r.rssi, r.amp);
+#if CONFIG_MESH_SERIAL_CSI
         int n = snprintf(line, sizeof(line), "CSIA," MACSTR ",%c,%lu,%d,%d,",
                          MAC2STR(r.mac), r.kind, (unsigned long)r.seq, r.rssi, r.noise);
         for (int i = 0; i < LLTF_SUBCARRIERS; i++) {
@@ -169,6 +192,7 @@ static void print_task(void *arg)
         }
         line[n++] = '\n';
         fwrite(line, 1, n, stdout);
+#endif
         s_lines++;
     }
 }
@@ -334,14 +358,19 @@ void app_main(void)
     s_queue  = xQueueCreate(QUEUE_LEN, sizeof(csi_rec_t));
     s_events = xEventGroupCreate();
 
+    motion_init();
     wifi_init();
     espnow_init();
     csi_init();
     if (s_router_ok) {
         ping_router_start();
+        uint8_t ch = 0;
+        wifi_second_chan_t sc;
+        esp_wifi_get_channel(&ch, &sc);
+        uplink_start(s_self_mac, ch);
     }
 
-    xTaskCreate(print_task, "csi_print", 4096, NULL, 4, NULL);
+    xTaskCreate(process_task, "csi_process", 4096, NULL, 4, NULL);
     xTaskCreate(status_task, "csi_status", 3072, NULL, 3, NULL);
     xTaskCreate(send_task, "csi_send", 3072, NULL, 5, NULL);
 

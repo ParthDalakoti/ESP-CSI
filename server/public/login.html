@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Log in · Wi-Fi Motion Monitor</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body { font-family: -apple-system, Helvetica, Arial, sans-serif; background:#0f1419; color:#e6e6e6;
+         display:flex; align-items:center; justify-content:center; min-height:100vh; margin:0; }
+  form { background:#1a2028; padding:28px; border-radius:14px; width:300px; }
+  h1 { font-size:20px; margin:0 0 16px; }
+  input { width:100%; box-sizing:border-box; padding:10px; border-radius:8px; border:1px solid #333b45;
+          background:#11161c; color:#e6e6e6; font-size:15px; margin-bottom:12px; }
+  button { width:100%; background:#2f6feb; color:white; border:0; border-radius:8px; padding:11px; font-size:15px; cursor:pointer; }
+  .err { color:#ff7a7a; font-size:14px; margin-bottom:10px; display:none; }
+</style>
+</head>
+<body>
+  <form method="post" action="/login">
+    <h1>Wi-Fi Motion Monitor</h1>
+    <div class="err" id="err">Wrong password.</div>
+    <input type="password" name="password" placeholder="Password" autofocus required>
+    <button type="submit">Log in</button>
+  </form>
+  <script>if (location.search.includes("error")) document.getElementById("err").style.display = "block";</script>
+</body>
+</html>

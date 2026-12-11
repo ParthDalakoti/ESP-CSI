@@ -1,0 +1,22 @@
+# Render Blueprint: https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: esp-csi-motion
+    runtime: node
+    rootDir: server
+    plan: free
+    region: singapore          # closest Render region to India
+    buildCommand: npm install --omit=dev
+    startCommand: node server.js
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: DEVICE_KEY        # boards must send this; copy it into sdkconfig.wifi
+        generateValue: true
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: VIEW_PASSWORD     # website password; Render asks for it when you create the Blueprint
+        sync: false
+      - key: NODES_JSON        # optional board names and positions
+        sync: false

@@ -1,0 +1,17 @@
+{
+  "name": "esp-csi-motion-server",
+  "version": "1.0.0",
+  "description": "Receives motion levels from ESP32 CSI boards and shows them live in the browser",
+  "main": "server.js",
+  "private": true,
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

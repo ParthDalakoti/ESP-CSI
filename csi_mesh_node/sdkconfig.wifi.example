@@ -1,3 +1,7 @@
 # Copy to sdkconfig.wifi and fill in. sdkconfig.wifi is ignored by git.
 CONFIG_MESH_WIFI_SSID="your-2.4GHz-wifi-name"
 CONFIG_MESH_WIFI_PASSWORD="your-wifi-password"
+# Server (leave empty to skip). For Render: wss://<your-app>.onrender.com/ws/device
+CONFIG_MESH_SERVER_URL=""
+# Must match DEVICE_KEY in the server's environment
+CONFIG_MESH_DEVICE_KEY=""

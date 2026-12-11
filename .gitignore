@@ -11,3 +11,9 @@ csi_motion_monitor/nodes.json
 
 # macOS
 .DS_Store
+
+# Server
+server/node_modules/
+server/.env*
+server/server.log
+server/server.pid
