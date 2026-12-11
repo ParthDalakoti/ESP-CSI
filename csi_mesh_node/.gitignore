@@ -1,0 +1,9 @@
+build*/
+managed_components/
+dependencies.lock
+sdkconfig
+sdkconfig.esp32
+sdkconfig.s3
+sdkconfig.old
+# Router name/password live here; never commit it
+sdkconfig.wifi

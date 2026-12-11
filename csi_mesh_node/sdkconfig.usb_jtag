@@ -1,0 +1,2 @@
+# For ESP32-S3 boards plugged into the chip's own USB port
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y

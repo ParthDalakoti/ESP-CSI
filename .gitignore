@@ -1,0 +1,13 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Monitor runtime files
+csi_motion_monitor/monitor.log
+csi_motion_monitor/monitor.pid
+csi_motion_monitor/motion_log.csv
+csi_motion_monitor/nodes.json
+
+# macOS
+.DS_Store

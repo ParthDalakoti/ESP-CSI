@@ -1,0 +1,28 @@
+menu "CSI Mesh Node"
+
+    config MESH_WIFI_SSID
+        string "Router Wi-Fi name (SSID)"
+        default ""
+        help
+            Leave empty to run without the router (all boards use MESH_FALLBACK_CHANNEL).
+
+    config MESH_WIFI_PASSWORD
+        string "Router Wi-Fi password"
+        default ""
+
+    config MESH_FALLBACK_CHANNEL
+        int "Wi-Fi channel when no router is used"
+        range 1 13
+        default 11
+
+    config MESH_SEND_HZ
+        int "Packets each board broadcasts per second"
+        range 5 100
+        default 50
+
+    config MESH_PING_HZ
+        int "Pings per second to the router"
+        range 5 100
+        default 50
+
+endmenu
