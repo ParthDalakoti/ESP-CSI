@@ -161,7 +161,9 @@ static void csi_init(void)
         .manu_scale        = false,
         .shift             = 0,
     };
-    ESP_ERROR_CHECK(esp_wifi_set_promiscuous(true));
+    /* No promiscuous mode: we only need frames sent to us (ESP-NOW broadcasts and the
+     * router's ping replies). Capturing every frame on the channel flooded the receive
+     * buffers and made the server connection stall. */
     ESP_ERROR_CHECK(esp_wifi_set_csi_config(&cfg));
     ESP_ERROR_CHECK(esp_wifi_set_csi_rx_cb(csi_rx_cb, NULL));
     ESP_ERROR_CHECK(esp_wifi_set_csi(true));

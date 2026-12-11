@@ -13,7 +13,9 @@
  *   DEVICE_KEY      shared secret the boards use
  *   VIEW_PASSWORD   password for the website
  *   SESSION_SECRET  random string used to sign login cookies
- *   NODES_JSON      optional: {"a4:f0:...": {"name": "Door wall", "x": 0, "y": 2}, "router": {...}}
+ *   NODES_JSON      optional: {"a4:f0:...": {"name": "Door wall", "x": 0, "y": 2, "z": 1.2}, "router": {...}}
+ *                   x = metres along the width, y = metres along the depth, z = height
+ *   ROOM_JSON       optional room size in metres: {"w": 4, "d": 4, "h": 2.8}
  */
 'use strict';
 
@@ -35,6 +37,14 @@ const HISTORY = 300;           // graph points per beam (60 s at 5 per second)
 if (DEVICE_KEY.length < 16 || VIEW_PASSWORD.length < 8) {
   console.error('Set DEVICE_KEY (16+ characters) and VIEW_PASSWORD (8+ characters).');
   process.exit(1);
+}
+
+let ROOM = { w: 4, d: 4, h: 2.8 };
+try {
+  const r = JSON.parse(process.env.ROOM_JSON || '{}');
+  for (const k of ['w', 'd', 'h']) if (typeof r[k] === 'number' && r[k] > 0.5 && r[k] < 50) ROOM[k] = r[k];
+} catch (e) {
+  console.warn('ROOM_JSON is not valid JSON, ignoring it');
 }
 
 let NODES = {};
@@ -175,11 +185,11 @@ function computeState() {
 
   const nodeList = [...nodes.values()].map(n => ({
     mac: n.mac, label: label(n.mac), chip: n.chip, channel: n.ch, online: now - n.lastSeen < STALE_MS,
-    uptime: n.up, heap: n.heap, x: NODES[n.mac]?.x ?? null, y: NODES[n.mac]?.y ?? null,
+    uptime: n.up, heap: n.heap, x: NODES[n.mac]?.x ?? null, y: NODES[n.mac]?.y ?? null, z: NODES[n.mac]?.z ?? null,
   }));
   if (out.some(b => b.kind === 'router')) {
     nodeList.push({ mac: 'router', label: label('router'), chip: 'router', online: true,
-                    x: NODES.router?.x ?? null, y: NODES.router?.y ?? null });
+                    x: NODES.router?.x ?? null, y: NODES.router?.y ?? null, z: NODES.router?.z ?? null });
   }
 
   const st = out.map(b => b.status);
@@ -188,7 +198,7 @@ function computeState() {
     : st.includes('calibrating') ? 'calibrating' : 'still';
   const channels = new Set(nodeList.filter(n => n.online && n.channel).map(n => n.channel));
   const warning = channels.size > 1 ? `Boards are on different Wi-Fi channels (${[...channels].join(', ')}).` : null;
-  return { room, nodes: nodeList, paths: out, warning, time: now };
+  return { room, nodes: nodeList, paths: out, warning, time: now, size: ROOM };
 }
 
 // --------------------------------------------------------------------- http
@@ -196,6 +206,7 @@ function computeState() {
 const PUBLIC = path.join(__dirname, 'public');
 const pages = {
   dashboard: fs.readFileSync(path.join(PUBLIC, 'index.html')),
+  room: fs.readFileSync(path.join(PUBLIC, 'room.html')),
   login: fs.readFileSync(path.join(PUBLIC, 'login.html')),
 };
 
@@ -241,6 +252,10 @@ const server = http.createServer((req, res) => {
   if (url.pathname === '/login') return send(res, 200, 'text/html; charset=utf-8', pages.login);
   if (url.pathname === '/logout') {
     return send(res, 303, 'text/plain', '', { Location: '/login', 'Set-Cookie': 'session=; Path=/; Max-Age=0' });
+  }
+  if (url.pathname === '/room') {
+    if (!validSession(cookies(req).session)) return send(res, 303, 'text/plain', '', { Location: '/login' });
+    return send(res, 200, 'text/html; charset=utf-8', pages.room);
   }
   if (url.pathname === '/') {
     if (!validSession(cookies(req).session)) return send(res, 303, 'text/plain', '', { Location: '/login' });

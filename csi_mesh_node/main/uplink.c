@@ -96,7 +96,8 @@ static void uplink_task(void *arg)
         }
         n = append(msg, n, "]}");
         if (n > 0) {
-            esp_websocket_client_send_text(s_client, msg, n, pdMS_TO_TICKS(1000));
+            /* Generous timeout: a failed send makes the client drop and redo the TLS connection */
+            esp_websocket_client_send_text(s_client, msg, n, pdMS_TO_TICKS(5000));
         }
     }
 }

@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>3D Room · Wi-Fi Motion Monitor</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin:0; height:100%; background:#02060c; overflow:hidden;
+               font-family: -apple-system, Helvetica, Arial, sans-serif; color:#cfe9ff; }
+  #scene { position:fixed; inset:0; }
+  .hud { position:fixed; background:rgba(4,14,26,0.72); border:1px solid rgba(80,200,255,0.25);
+         border-radius:12px; padding:12px 14px; backdrop-filter: blur(6px); }
+  #status { top:16px; left:16px; min-width:230px; }
+  #status .big { font-size:22px; font-weight:700; letter-spacing:1px; margin-bottom:6px; }
+  #status .row { font-size:13px; color:#8fb3cc; margin:2px 0; }
+  #beams { top:16px; right:16px; width:300px; max-height:55vh; overflow:auto; font-size:12px; }
+  #beams div { display:flex; justify-content:space-between; gap:8px; padding:3px 0; border-bottom:1px solid rgba(80,200,255,0.08); }
+  #bar { bottom:16px; left:50%; transform:translateX(-50%); display:flex; gap:10px; align-items:center; flex-wrap:wrap; justify-content:center; }
+  #bar a, #bar button { color:#cfe9ff; background:rgba(47,111,235,0.35); border:1px solid rgba(80,200,255,0.35);
+                        border-radius:8px; padding:8px 12px; font-size:13px; text-decoration:none; cursor:pointer; }
+  #note { bottom:72px; left:16px; max-width:360px; font-size:12px; color:#8fb3cc; }
+  .label { position:fixed; transform:translate(-50%, -140%); font-size:11px; color:#cfe9ff; white-space:nowrap;
+           text-shadow:0 0 6px #000; pointer-events:none; }
+  .label.marker { color:#7dff9a; font-weight:600; }
+  .still { color:#5fe39a; } .motion { color:#ff6b6b; } .calibrating { color:#f5d76e; } .offline { color:#6b7785; }
+  @media (max-width: 700px) { #beams { display:none; } #note { display:none; } }
+</style>
+<script type="importmap">
+{ "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/" } }
+</script>
+</head>
+<body>
+<div id="scene"></div>
+<div id="status" class="hud">
+  <div class="big offline" id="roomState">CONNECTING</div>
+  <div class="row" id="boards">Boards: -</div>
+  <div class="row" id="beamCount">Beams: -</div>
+  <div class="row" id="roomSize"></div>
+</div>
+<div id="beams" class="hud"></div>
+<div id="note" class="hud">
+  Lines are Wi-Fi beams between the boards and the router. A beam turns red when something moves through it.
+  The green figure marks the <b>estimated area</b> of movement, worked out from which beams are disturbed.
+  It is not a camera image and does not track arms or legs.
+</div>
+<div id="bar" class="hud">
+  <button id="recal">Recalibrate (keep still)</button>
+  <button id="orbit">Auto-rotate: on</button>
+  <a href="/">2D dashboard</a>
+  <a href="/logout">Log out</a>
+</div>
+<div id="labels"></div>
+
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+
+const COLORS = { still: 0x22d3ee, motion: 0xff3b3b, calibrating: 0xf5d76e, offline: 0x334155 };
+const BOARD_COLOR = 0x38bdf8, ROUTER_COLOR = 0xa78bfa, FIGURE_COLOR = 0x39ff88;
+
+// ------------------------------------------------------------------ scene
+
+const container = document.getElementById("scene");
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+container.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x02060c);
+scene.fog = new THREE.FogExp2(0x02060c, 0.06);
+
+const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.05, 100);
+camera.position.set(5.5, 4.2, 6.5);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.autoRotate = true;
+controls.autoRotateSpeed = 0.5;
+controls.maxPolarAngle = Math.PI * 0.49;
+controls.minDistance = 2;
+controls.maxDistance = 20;
+controls.target.set(0, 0.9, 0);
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.1, 0.6, 0.12);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+window.addEventListener("resize", () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  composer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// Soft round glow texture for sprites
+function glowTexture() {
+  const c = document.createElement("canvas"); c.width = c.height = 128;
+  const g = c.getContext("2d"), r = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  r.addColorStop(0, "rgba(255,255,255,1)"); r.addColorStop(0.25, "rgba(255,255,255,0.5)");
+  r.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = r; g.fillRect(0, 0, 128, 128);
+  return new THREE.CanvasTexture(c);
+}
+const GLOW = glowTexture();
+function glowSprite(color, size, opacity = 0.9) {
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: GLOW, color, transparent: true, opacity,
+    blending: THREE.AdditiveBlending, depthWrite: false }));
+  s.scale.set(size, size, size);
+  return s;
+}
+
+// ------------------------------------------------------------------- room
+
+let room = { w: 4, d: 4, h: 2.8 };
+const roomGroup = new THREE.Group();
+scene.add(roomGroup);
+let scanPlane;
+
+function buildRoom(size) {
+  room = size;
+  roomGroup.clear();
+  const { w, d, h } = room;
+
+  // Glowing grid floor
+  const grid = new THREE.GridHelper(Math.max(w, d), Math.round(Math.max(w, d) * 4), 0x0ea5e9, 0x0b3a55);
+  grid.scale.set(w / Math.max(w, d), 1, d / Math.max(w, d));
+  grid.material.transparent = true; grid.material.opacity = 0.55;
+  roomGroup.add(grid);
+
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(w, d),
+    new THREE.MeshBasicMaterial({ color: 0x031524, transparent: true, opacity: 0.85 }));
+  floor.rotation.x = -Math.PI / 2; floor.position.y = -0.002;
+  roomGroup.add(floor);
+
+  // Room outline and faint see-through walls
+  const box = new THREE.BoxGeometry(w, h, d);
+  const edges = new THREE.LineSegments(new THREE.EdgesGeometry(box),
+    new THREE.LineBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.6 }));
+  edges.position.y = h / 2;
+  roomGroup.add(edges);
+  const walls = new THREE.Mesh(box, new THREE.MeshBasicMaterial({ color: 0x0ea5e9, transparent: true,
+    opacity: 0.035, side: THREE.BackSide, depthWrite: false }));
+  walls.position.y = h / 2;
+  roomGroup.add(walls);
+
+  // Slow scanning plane, radar style
+  scanPlane = new THREE.Mesh(new THREE.PlaneGeometry(w, d), new THREE.MeshBasicMaterial({ color: 0x22d3ee,
+    transparent: true, opacity: 0.05, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false }));
+  scanPlane.rotation.x = -Math.PI / 2;
+  roomGroup.add(scanPlane);
+
+  document.getElementById("roomSize").textContent = `Room: ${w} × ${d} × ${h} m`;
+  controls.target.set(0, h * 0.32, 0);
+}
+buildRoom(room);
+
+// Convert room metres (x along width, y along depth, z height) to scene coordinates
+function toScene(x, y, z) { return new THREE.Vector3(x - room.w / 2, z, y - room.d / 2); }
+
+// Default layout when NODES_JSON has no positions: boards on three walls, router on the fourth
+function defaultPositions(nodes) {
+  const pos = {};
+  const boards = nodes.filter(n => n.mac !== "router").sort((a, b) => a.mac.localeCompare(b.mac));
+  const spots = [[0.05, room.d / 2], [room.w / 2, room.d - 0.05], [room.w - 0.05, room.d / 2],
+                 [room.w / 2, 0.05], [0.05, 0.05], [room.w - 0.05, room.d - 0.05]];
+  boards.forEach((n, i) => {
+    const s = spots[i % spots.length];
+    pos[n.mac] = (n.x != null && n.y != null) ? toScene(n.x, n.y, n.z ?? 1.2) : toScene(s[0], s[1], 1.2);
+  });
+  const r = nodes.find(n => n.mac === "router");
+  if (r) pos.router = (r.x != null && r.y != null) ? toScene(r.x, r.y, r.z ?? 1.0)
+                                                   : toScene(room.w / 2, 0.05, 1.0);
+  return pos;
+}
+
+// ------------------------------------------------------------------ nodes
+
+const nodeObjs = new Map();   // mac -> { group, core, glow, label }
+const labelsEl = document.getElementById("labels");
+
+function nodeObj(n) {
+  if (nodeObjs.has(n.mac)) return nodeObjs.get(n.mac);
+  const color = n.mac === "router" ? ROUTER_COLOR : BOARD_COLOR;
+  const group = new THREE.Group();
+  const core = new THREE.Mesh(new THREE.SphereGeometry(n.mac === "router" ? 0.09 : 0.07, 24, 16),
+    new THREE.MeshBasicMaterial({ color }));
+  const glow = glowSprite(color, 0.6);
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.006, 8, 48),
+    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.8 }));
+  group.add(core, glow, ring);
+  scene.add(group);
+  const label = document.createElement("div");
+  label.className = "label";
+  labelsEl.appendChild(label);
+  const o = { group, core, glow, ring, label, color };
+  nodeObjs.set(n.mac, o);
+  return o;
+}
+
+// ------------------------------------------------------------------ beams
+
+const beamObjs = new Map();   // key -> { tube, pulse, a, b, status, value }
+
+function beamObj(p, A, B) {
+  let o = beamObjs.get(p.key);
+  const changed = o && (!o.a.equals(A) || !o.b.equals(B));
+  if (o && !changed) return o;
+  if (o) { scene.remove(o.tube, o.pulse); o.tube.geometry.dispose(); }
+  const curve = new THREE.LineCurve3(A, B);
+  const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, 1, p.kind === "router" ? 0.008 : 0.012, 8, false),
+    new THREE.MeshBasicMaterial({ color: COLORS.still, transparent: true, opacity: 0.55,
+      blending: THREE.AdditiveBlending, depthWrite: false }));
+  const pulse = glowSprite(COLORS.still, 0.18, 0.9);   // a "packet" travelling along the beam
+  scene.add(tube, pulse);
+  o = { tube, pulse, a: A.clone(), b: B.clone(), status: "still", value: 0, phase: Math.random(), kind: p.kind };
+  beamObjs.set(p.key, o);
+  return o;
+}
+
+// -------------------------------------------------------- presence figure
+
+// A simple glowing hologram figure. It only shows *where* motion is estimated, not a pose.
+const figure = new THREE.Group();
+const figMat = new THREE.MeshBasicMaterial({ color: FIGURE_COLOR, wireframe: true, transparent: true, opacity: 0 });
+const figSolid = new THREE.MeshBasicMaterial({ color: FIGURE_COLOR, transparent: true, opacity: 0,
+  blending: THREE.AdditiveBlending, depthWrite: false });
+function part(geo, x, y, z, rz = 0) {
+  for (const m of [figMat, figSolid]) {
+    const mesh = new THREE.Mesh(geo, m);
+    mesh.position.set(x, y, z); mesh.rotation.z = rz;
+    if (m === figSolid) mesh.scale.setScalar(0.96);
+    figure.add(mesh);
+  }
+}
+part(new THREE.SphereGeometry(0.12, 16, 12), 0, 1.58, 0);                 // head
+part(new THREE.CapsuleGeometry(0.17, 0.45, 6, 12), 0, 1.13, 0);           // body
+part(new THREE.CapsuleGeometry(0.06, 0.5, 4, 8), -0.26, 1.12, 0, 0.12);   // arms
+part(new THREE.CapsuleGeometry(0.06, 0.5, 4, 8), 0.26, 1.12, 0, -0.12);
+part(new THREE.CapsuleGeometry(0.075, 0.62, 4, 8), -0.1, 0.4, 0);         // legs
+part(new THREE.CapsuleGeometry(0.075, 0.62, 4, 8), 0.1, 0.4, 0);
+const figGlow = glowSprite(FIGURE_COLOR, 1.8, 0);
+figGlow.position.y = 1.0;
+figure.add(figGlow);
+const floorRing = new THREE.Mesh(new THREE.RingGeometry(0.35, 0.42, 48),
+  new THREE.MeshBasicMaterial({ color: FIGURE_COLOR, transparent: true, opacity: 0, side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending, depthWrite: false }));
+floorRing.rotation.x = -Math.PI / 2; floorRing.position.y = 0.01;
+figure.add(floorRing);
+const column = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 2.2, 32, 1, true),
+  new THREE.MeshBasicMaterial({ color: FIGURE_COLOR, transparent: true, opacity: 0, side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending, depthWrite: false }));
+column.position.y = 1.1;
+figure.add(column);
+scene.add(figure);
+
+const markerLabel = document.createElement("div");
+markerLabel.className = "label marker";
+markerLabel.textContent = "estimated movement";
+labelsEl.appendChild(markerLabel);
+
+let figTarget = new THREE.Vector3(0, 0, 0), figVisible = 0, figWant = 0, lastMotionAt = 0;
+
+// Where is the motion? Weighted average of the disturbed beams' points.
+// Beams that cross each other pull the estimate toward their crossing area.
+function estimatePosition(paths) {
+  let sum = new THREE.Vector3(), wsum = 0;
+  for (const p of paths) {
+    const o = beamObjs.get(p.key);
+    if (!o || p.status === "offline" || p.status === "calibrating") continue;
+    const w = Math.max(0, p.value - 0.6) * (p.status === "motion" ? 2 : 1);
+    if (w <= 0) continue;
+    for (let t = 0.2; t <= 0.81; t += 0.15) {          // sample along the beam
+      const pt = o.a.clone().lerp(o.b, t);
+      // Points near other disturbed beams count more
+      let near = 1;
+      for (const q of paths) {
+        const oq = beamObjs.get(q.key);
+        if (!oq || q.key === p.key || q.status !== "motion") continue;
+        const line = new THREE.Line3(oq.a, oq.b), cp = new THREE.Vector3();
+        line.closestPointToPoint(pt, true, cp);
+        near += 1.5 / (0.3 + cp.distanceTo(pt));
+      }
+      sum.addScaledVector(pt, w * near); wsum += w * near;
+    }
+  }
+  if (!wsum) return null;
+  const v = sum.divideScalar(wsum);
+  v.x = THREE.MathUtils.clamp(v.x, -room.w / 2 + 0.4, room.w / 2 - 0.4);
+  v.z = THREE.MathUtils.clamp(v.z, -room.d / 2 + 0.4, room.d / 2 - 0.4);
+  v.y = 0;
+  return v;
+}
+
+// ------------------------------------------------------------------ state
+
+let lastState = null, roomKey = "";
+
+function applyState(s) {
+  lastState = s;
+  const key = JSON.stringify(s.size);
+  if (s.size && key !== roomKey) { roomKey = key; buildRoom(s.size); for (const o of beamObjs.values()) { scene.remove(o.tube, o.pulse); } beamObjs.clear(); }
+
+  const pos = defaultPositions(s.nodes);
+  for (const n of s.nodes) {
+    const o = nodeObj(n), P = pos[n.mac];
+    if (!P) continue;
+    o.group.position.copy(P);
+    o.online = n.online;
+    o.label.textContent = n.label;
+  }
+  const seen = new Set();
+  for (const p of s.paths) {
+    const A = pos[p.a], B = pos[p.b];
+    if (!A || !B) continue;
+    const o = beamObj(p, A, B);
+    o.status = p.status; o.value = p.value;
+    seen.add(p.key);
+  }
+  for (const [k, o] of beamObjs) if (!seen.has(k)) { scene.remove(o.tube, o.pulse); beamObjs.delete(k); }
+
+  const est = estimatePosition(s.paths);
+  if (s.room === "motion" && est) { figTarget = est; figWant = 1; lastMotionAt = performance.now(); }
+  else if (performance.now() - lastMotionAt > 2500) figWant = 0;
+
+  // HUD
+  const st = document.getElementById("roomState");
+  st.className = "big " + s.room;
+  st.textContent = { motion: "MOTION DETECTED", still: "ROOM STILL", calibrating: "CALIBRATING", offline: "NO BOARDS ONLINE" }[s.room];
+  const online = s.nodes.filter(n => n.mac !== "router" && n.online).length;
+  document.getElementById("boards").textContent = `Boards online: ${online} / ${s.nodes.filter(n => n.mac !== "router").length}`;
+  const live = s.paths.filter(p => p.status !== "offline").length;
+  document.getElementById("beamCount").textContent = `Beams live: ${live} / ${s.paths.length}`;
+  document.getElementById("beams").innerHTML = s.paths.map(p =>
+    `<div><span>${esc(p.label)}</span><span class="${p.status}">${p.status === "calibrating" && p.cal_left != null ? "cal " + p.cal_left + "s" : p.status} ${p.value.toFixed(2)}</span></div>`).join("");
+}
+
+function esc(t) {
+  return String(t ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+}
+
+// --------------------------------------------------------------- animate
+
+const clock = new THREE.Clock();
+const tmp = new THREE.Vector3();
+
+function placeLabel(el, worldPos, visible) {
+  tmp.copy(worldPos).project(camera);
+  const show = visible && tmp.z < 1;
+  el.style.display = show ? "block" : "none";
+  if (show) {
+    el.style.left = ((tmp.x + 1) / 2 * window.innerWidth) + "px";
+    el.style.top = ((1 - tmp.y) / 2 * window.innerHeight) + "px";
+  }
+}
+
+function animate() {
+  requestAnimationFrame(animate);
+  const t = clock.getElapsedTime();
+
+  if (scanPlane) scanPlane.position.y = (Math.sin(t * 0.6) * 0.5 + 0.5) * room.h;
+
+  for (const o of nodeObjs.values()) {
+    o.ring.rotation.x = t * 1.2; o.ring.rotation.y = t * 0.8;
+    const k = o.online === false ? 0.25 : 1;
+    o.glow.material.opacity = (0.6 + 0.3 * Math.sin(t * 3)) * k;
+    o.core.material.color.setHex(o.online === false ? COLORS.offline : o.color);
+  }
+
+  for (const o of beamObjs.values()) {
+    const target = new THREE.Color(COLORS[o.status] ?? COLORS.still);
+    o.tube.material.color.lerp(target, 0.15);
+    o.pulse.material.color.lerp(target, 0.15);
+    const hot = o.status === "motion";
+    o.tube.material.opacity = o.status === "offline" ? 0.12 : hot ? 0.75 + 0.25 * Math.sin(t * 14) : 0.35 + 0.15 * Math.min(1, o.value);
+    o.tube.scale.setScalar(1);
+    o.phase = (o.phase + (hot ? 0.9 : 0.35) * 0.016) % 1;
+    o.pulse.position.copy(o.a).lerp(o.b, o.phase);
+    o.pulse.material.opacity = o.status === "offline" ? 0 : hot ? 1 : 0.7;
+    o.pulse.scale.setScalar(hot ? 0.3 : 0.16);
+  }
+
+  // Figure fades in/out and glides to the estimated position
+  figVisible += (figWant - figVisible) * 0.06;
+  figure.position.lerp(figTarget, 0.05);
+  figure.rotation.y = t * 0.4;
+  const flicker = 0.85 + 0.15 * Math.sin(t * 9) * Math.sin(t * 2.3);
+  figMat.opacity = 0.75 * figVisible * flicker;
+  figSolid.opacity = 0.18 * figVisible;
+  figGlow.material.opacity = 0.35 * figVisible;
+  floorRing.material.opacity = 0.8 * figVisible;
+  floorRing.scale.setScalar(1 + 0.25 * Math.sin(t * 3));
+  column.material.opacity = 0.06 * figVisible;
+  placeLabel(markerLabel, tmp.copy(figure.position).setY(1.95), figVisible > 0.3);
+
+  for (const o of nodeObjs.values()) placeLabel(o.label, o.group.position.clone().setY(o.group.position.y + 0.15), true);
+
+  controls.update();
+  composer.render();
+}
+animate();
+
+// ------------------------------------------------------------- live data
+
+let ws, retry = 1000;
+function connect() {
+  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws/view");
+  ws.onopen = () => { retry = 1000; };
+  ws.onmessage = e => applyState(JSON.parse(e.data));
+  ws.onclose = () => {
+    const st = document.getElementById("roomState");
+    st.className = "big offline"; st.textContent = "RECONNECTING";
+    fetch("/room", { redirect: "manual" }).then(r => { if (r.type === "opaqueredirect") location.href = "/login"; });
+    setTimeout(connect, retry);
+    retry = Math.min(retry * 2, 15000);
+  };
+}
+connect();
+
+document.getElementById("recal").onclick = () => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: "recal" })); };
+document.getElementById("orbit").onclick = e => {
+  controls.autoRotate = !controls.autoRotate;
+  e.target.textContent = "Auto-rotate: " + (controls.autoRotate ? "on" : "off");
+};
+</script>
+</body>
+</html>
